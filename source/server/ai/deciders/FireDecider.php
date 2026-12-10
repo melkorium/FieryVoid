@@ -24,6 +24,11 @@
  * to FIRE_MIN_CHANCE_PARTING - by loading time too since stage T6a (game 4774: never under 34% for a
  * 3- or 4-turn gun).
  *
+ * PACING (plan 10.15 - the user's notes on game 6515, 2026-12-10; the skill 'pacing', Normal and Hard): a ship's slow guns (paced) fire
+ * at a shot of AIConfig::FIRE_PACE_CHANCE or better whatever happens; under it, only while half of them will still be loaded next turn
+ * (paceBudget) - "fire some of their heavy weapons to see if they get a lucky hit but also keep some for next turn(s) so that the enemy
+ * still has to be wary of return fire". The greedy pick gives the budget to the best of the poorer shots; the joint volley keeps to it.
+ *
  * ACCELERATORS (plan 10.10 G1, 2026-11-27 - holdCharge): a weapon that goes on charging after it can fire waits for the charge that
  * pays, as players fire them - unless it does more a turn firing on the move (the Pulse Accelerator), it is its last shot, it finishes
  * its target off or the target is leaving. A charged one spends its charge: its floors are those of the turns it took.
@@ -190,6 +195,10 @@ class FireDecider
         $held = 0;
         $lastStand = Posture::lastStand($view); //stage T6g: a flight that must fire this turn keeps no gun back to intercept
         $combinable = array(); //W3: the mounts that may join a combined shot (combineOptions) - array('unit', 'weapon') each
+        $pacing = (bool)$view->skill('pacing'); //plan 10.15: the slow guns under FIRE_PACE_CHANCE paced
+        $pace = array();       //plan 10.15: unit id => how many of its paced guns may fire this turn under the line (paceBudget)
+        $paceSpent = array();  //plan 10.15: unit id => weapon (spl_object_id) => true - its paced guns planned to fire, at any chance
+        $pacedOut = array();   //plan 10.15: gun index => true - a shot of it turned away by its unit's pace
         foreach ($view->myUnits() as $unit) {
             $unitGuns = array();
             $mounts = $view->weapons($unit);
@@ -235,7 +244,9 @@ class FireDecider
                 $unitGuns[] = array('unit' => $unit, 'weapon' => $weapon, 'fighter' => $mount['fighter'], 'options' => $options, 'intercept' => $intercept,
                     'heavy' => self::isHeavy($weapon) && $view->skill('heavyFocus'), //Easy draws its heavy guns as light ones (stage T5f)
                     'hexes' => ($weapon instanceof AntimatterShredder) ? self::shredderHexes($view, $unit, $weapon, $enemies) : array(), //W8
-                    'magazine' => $magazine, 'modes' => $modes, 'minimum' => $minimum);
+                    'magazine' => $magazine, 'modes' => $modes, 'minimum' => $minimum,
+                    'paced' => $pacing && self::paced($view, $unit, $weapon)); //plan 10.15
+                if ($unitGuns[count($unitGuns) - 1]['paced'] && !isset($pace[(int)$unit->id])) $pace[(int)$unit->id] = self::paceBudget(self::paceCounts($view, $unit));
             }
 
             if (!($lastStand && isset(Posture::$mustShoot[(int)$unit->id]))) $held += self::holdBack($view, $unit, $unitGuns);
@@ -293,6 +304,11 @@ class FireDecider
 
             foreach ($guns as $index => $gun) {
                 foreach ($gun['options'] as $targetId => $shot) {
+                    //plan 10.15: a poorer shot of a slow gun whose unit has fired all the pace allows waits for next turn
+                    if (self::pacedOut($pace, $paceSpent, $gun, $shot)) {
+                        $pacedOut[$index] = true;
+                        continue;
+                    }
                     $key = $index . ':' . $targetId;
                     if (!isset($added[$key])) $added[$key] = self::adds($model, $view, $volleys[$targetId], $targetId, $gun, $shot);
                     $adds = $added[$key];
@@ -437,7 +453,7 @@ class FireDecider
 
             if ($bestGun === null) {
                 //(the user, 2026-12-06: "Fix volley test now") slow guns turned away one by one may still clear their floors fired TOGETHER
-                $together = self::jointVolley($view, $model, $guns, $volleys, $state, $added, $plan, $shells, $swallowed, $free, $maxThreat);
+                $together = self::jointVolley($view, $model, $guns, $volleys, $state, $added, $plan, $shells, $swallowed, $free, $maxThreat, $pace, $paceSpent);
                 if ($together > 0) {
                     $joint += $together;
                     continue; //the interceptors they spread may let another gun through: the greedy pick goes on
@@ -447,6 +463,7 @@ class FireDecider
 
             $gun = $guns[$bestGun];
             unset($free[spl_object_id($gun['weapon'])]); //(W3: a mount fired singly combines no more)
+            if (!empty($gun['paced'])) $paceSpent[(int)$gun['unit']->id][spl_object_id($gun['weapon'])] = true; //plan 10.15: at any chance
             $shot = $gun['options'][$bestTarget];
             //W6: the shell this shot fires leaves the magazine's ledger; a gun of it whose shot needs one no longer there picks again
             if ($gun['magazine'] !== null && self::drawShell($shells, $gun, $shot)) self::reshell($view, $guns, $shells, $gun['magazine'], $added, $bestGun);
@@ -586,9 +603,14 @@ class FireDecider
         foreach (array_keys($swallowed) as $index) {
             if (isset($guns[$index])) $intercepted++;
         }
+        $paced = 0; //plan 10.15: slow guns left unfired by their unit's pace
+        foreach (array_keys($pacedOut) as $index) {
+            if (isset($guns[$index])) $paced++;
+        }
         self::$lastSummary = count($plan) . ' weapons at ' . count($targets) . ' of ' . count($enemies) . ' enemies; ' . $held . ' held to intercept'
             . ($charging > 0 ? '; ' . $charging . ' accelerators charging' : '')
             . ($kept > 0 ? '; ' . $kept . ' slow weapons kept for a better shot' : '')
+            . ($paced > 0 ? '; ' . $paced . ' slow weapons kept to pace the fire' : '')
             . ($joint > 0 ? '; ' . $joint . ' slow weapons fired together into the interceptors' : '')
             . ($intercepted > 0 ? '; ' . $intercepted . ' slow weapons not fired into the interceptors' : '')
             . ($forced > 0 ? '; ' . $forced . ' fired by flights that must fire (the side down to its fighters)' : '')
@@ -722,9 +744,11 @@ class FireDecider
        that still have a shot at it are valued with the volley planned there already (stableVolley); the best set that holds - every gun
        of it over its floor, two at least (one alone is what the greedy pick refused) - by score() is fired: its shells drawn (reshell for
        the rest), booked, its target's prices forgotten. Returns how many guns it fired (0: none - the pick is over). Left to the greedy
-       pick: exclusive weapons, turret links and Hard's split pieces (each rules other shots out). The same at every level. */
+       pick: exclusive weapons, turret links and Hard's split pieces (each rules other shots out). The same at every level.
+       Plan 10.15: a unit's slow guns join it under FIRE_PACE_CHANCE only as far as its pace still allows ($pace, $paceSpent - plan()'s),
+       the most damaging first, after its members at the line or over it have taken their share. */
     private static function jointVolley(AIView $view, InterceptModel $model, array &$guns, array &$volleys, array &$state, array &$added, array &$plan,
-        array &$shells, array $swallowed, array &$free, $maxThreat)
+        array &$shells, array $swallowed, array &$free, $maxThreat, array $pace = array(), array &$paceSpent = array())
     {
         $byTarget = array(); //target id => gun index => its shot there
         foreach (array_keys($swallowed) as $index) {
@@ -738,6 +762,19 @@ class FireDecider
 
         $best = null;
         foreach ($byTarget as $targetId => $members) {
+            //plan 10.15: each unit's room for poorer shots - its members at the line or over it first, then the poorer ones, most damaging first
+            $room = array();
+            uasort($members, function ($a, $b) { return $b['damage'] <=> $a['damage']; });
+            foreach (array(false, true) as $poorer) {
+                foreach ($members as $index => $shot) {
+                    $gun = $guns[$index];
+                    if (empty($gun['paced']) || !empty($shot['lastShot']) || ($shot['chance'] < AIConfig::FIRE_PACE_CHANCE) !== $poorer) continue;
+                    $id = (int)$gun['unit']->id;
+                    if (!isset($room[$id])) $room[$id] = self::paceRoom($pace, $paceSpent, $gun);
+                    if ($poorer && $room[$id] <= 0) unset($members[$index]);
+                    else $room[$id]--;
+                }
+            }
             if (count($members) < 2) continue;
             $set = self::stableVolley($view, $model, $guns, $volleys[$targetId], $targetId, $members, $shells);
             if ($set === null) continue;
@@ -758,6 +795,7 @@ class FireDecider
                 $magazines[spl_object_id($gun['magazine'])] = $gun['magazine'];
             }
             unset($free[spl_object_id($gun['weapon'])]);
+            if (!empty($gun['paced'])) $paceSpent[(int)$gun['unit']->id][spl_object_id($gun['weapon'])] = true; //plan 10.15
             $volleys[$targetId]['entries'][] = array('unit' => $gun['unit'], 'weapon' => $gun['weapon'], 'shot' => $shot, 'ballistic' => false);
             $share = $best['shares'][$index];
             $plan[] = array(
@@ -1314,6 +1352,61 @@ class FireDecider
             if ($load >= $turns) $floor = $chance;
         }
         return $floor + $premium;
+    }
+
+    // ------------------------------------------------------------------ plan 10.15: pacing the slow guns
+
+    /* A PACED gun (plan 10.15 - the user's notes on game 6515, 2026-12-10: "only slow guns"): a SHIP's direct-fire gun that needs more than
+       a turn to load in every mode - "a one-turn gun loses nothing by firing". Left to their own rules: accelerators (holdCharge - a charge
+       is its own pace), sustained sequences (W2), combining weapons (W3), the Shredder (W8) and the Targeting Arrays (W6). */
+    public static function paced(AIView $view, $unit, Weapon $weapon)
+    {
+        if ($unit instanceof FighterFlight || !$view->plainGun($weapon) || AIView::leastLoad($weapon) <= 1) return false;
+        return !AIView::accelerator($weapon) && !AIView::sustained($weapon) && AIView::combines($weapon) === null
+            && !($weapon instanceof AntimatterShredder) && !TargetingArrayDecider::isTargeter($weapon);
+    }
+
+    /* $unit's paced guns this turn: array('battery' => how many it fights with - loaded now or reloading, 'ready' => turns until loaded
+       (0 = now, 1 = next turn, 2 = the turn after) => how many). A gun lost, switched off or of a kind the bot never fires is no part of it. */
+    public static function paceCounts(AIView $view, $unit)
+    {
+        $counts = array('battery' => 0, 'ready' => array(0 => 0, 1 => 0, 2 => 0));
+        if ($unit instanceof FighterFlight) return $counts;
+        foreach ($view->mounts($unit) as $mount) {
+            $weapon = $mount['weapon'];
+            if (!self::paced($view, $unit, $weapon)) continue;
+            $why = $view->weaponBlock($unit, $weapon, null);
+            if ($why === null) $in = 0;
+            else if ($why === 'not loaded') $in = max(1, (int)$weapon->getLoadingTime() - (int)$weapon->turnsloaded);
+            else continue;
+            $counts['battery']++;
+            if ($in <= 2) $counts['ready'][$in]++;
+        }
+        return $counts;
+    }
+
+    /* How many of a unit's paced guns may fire this turn when some shot is under FIRE_PACE_CHANCE (the user: "fire some ... keep some for
+       next turn(s)"; ruled: half): as many as leave half its battery (rounded down) loaded next turn - the guns kept, and those reloaded by
+       then. All four of a Sunhawk's Blasters loaded: 2. Two loaded, the other two back next turn: both - the 2-2-2 cadence. A lone gun: 1. */
+    public static function paceBudget(array $counts)
+    {
+        return max(0, $counts['ready'][0] + $counts['ready'][1] - intdiv($counts['battery'], 2));
+    }
+
+    //How many more of $gun's unit's paced guns may fire under the line; a weapon already planned (another piece of Hard's split) is not counted again.
+    private static function paceRoom(array $pace, array $spent, array $gun)
+    {
+        $id = (int)$gun['unit']->id;
+        if (!isset($pace[$id])) return PHP_INT_MAX;
+        $mine = isset($spent[$id]) ? $spent[$id] : array();
+        if (isset($mine[spl_object_id($gun['weapon'])])) return PHP_INT_MAX;
+        return $pace[$id] - count($mine);
+    }
+
+    //Does the pace turn this shot away: a paced gun's shot under the line (never a last shot - nothing comes after it) with no room left?
+    private static function pacedOut(array $pace, array $spent, array $gun, array $shot)
+    {
+        return !empty($gun['paced']) && $shot['chance'] < AIConfig::FIRE_PACE_CHANCE && empty($shot['lastShot']) && self::paceRoom($pace, $spent, $gun) <= 0;
     }
 
     /* A HEAVY gun (user, 2026-11-19 - "concentrate a fleet's heavy firepower to try and take down an enemy ship"): one

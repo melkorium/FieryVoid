@@ -528,9 +528,12 @@ class ShipDecider
             $key = get_class($weapon) . '|' . $weapon->firingMode . '|' . AIView::arcKey($weapon) . '|' . (int)$now . (int)$next . '|' . count($weapon->criticals)
                 . (AIView::sustained($weapon) ? '|' . json_encode($view->sustainedTargets($weapon)) : ''); //W2: a sustained sequence's target is the weapon's own
             if (!isset($guns[$key])) $guns[$key] = array('weapon' => $weapon, 'count' => 0, 'now' => $now, 'next' => $next, 'slow' => $slow,
-                'heavy' => FireDecider::isHeavy($weapon)); //stage T5f-3: Hard's fleet focus draws the heavy guns
+                'heavy' => FireDecider::isHeavy($weapon), //stage T5f-3: Hard's fleet focus draws the heavy guns
+                'paced' => $view->skill('pacing') && FireDecider::paced($view, $ship, $weapon)); //plan 10.15 (pace())
             $guns[$key]['count']++;
         }
+        $paced = false;
+        foreach ($guns as $gun) $paced = $paced || $gun['paced'];
 
         //My launchers that will launch next turn, each in a round the bot uses.
         $launchers = array();
@@ -670,6 +673,8 @@ class ShipDecider
             'closingWeight' => ($ram !== null && $ram->designedToRam) ? AIConfig::RAM_PURSUIT : 1.0,
             //(2026-11-26) the skill 'committed', and the enemy SHIPS this ship holds an OEW lock on this turn (enemy id => true) - fireTerms
             'committed' => (bool)$view->skill('committed'), 'locked' => self::locked($view, $ship),
+            //plan 10.15: the slow guns' pace (FireDecider::paceCounts) - null when the level does not pace or the ship has no paced gun
+            'pace' => $paced ? FireDecider::paceCounts($view, $ship) : null,
             'overspeed' => AIConfig::MOVE_COST_OVERSPEED * (float)$view->skill('overspeed'),
             //judged without this turn's engine boost (Hard's power, stage T5f-4): next turn may not have it
             'turnable' => $mover->fastestTurnable(false), 'safe' => $mover->safeSpeed(AIConfig::MOVE_SAFE_TURN_SHARE, false), 'engage' => $engage,
@@ -887,7 +892,7 @@ class ShipDecider
                 if ($lockShot) $committed = true;
                 if ($enemy['moved']) $bearing[$e] = (isset($bearing[$e]) ? $bearing[$e] : 0) + $gun['count'];
             }
-            if (isset($damage[$index]) && $gun['slow']) $firedSlow[$index] = true;
+            if (isset($damage[$index]) && $gun['slow']) $firedSlow[$index] = $gun['count']; //(plan 10.15: how many - pace() may keep some)
         }
         foreach ($bearing as $count) if ($loadedGuns > 0 && 2 * $count >= $loadedGuns) $committed = true;
         $launches = array();
@@ -942,6 +947,15 @@ class ShipDecider
             if ($d <= 0) continue;
             if ($enemy['moved']) $incoming[] = array($d, $view->exposure($ship, $enemy['unit']));
             else $incoming[] = array($d * $context['unmovedDanger'], $view->exposureUnmoved($ship, $enemy['unit']));
+        }
+
+        /* Plan 10.15: the slow guns as the Fire phase will pace them - so four guns on a target under FIRE_PACE_CHANCE are worth what the two
+           that would fire are (the user's notes on game 6515: Sunhawks "too focused on lining up the enemy for a shot with all 4"), and the
+           ones kept count next turn (firedSlow) */
+        if ($context['pace'] !== null) {
+            $avail = array();
+            foreach ($context['guns'] as $index => $gun) $avail[$index] = $gun['count'];
+            self::pace($view, $ship, $context, $damage, $firedSlow, $hexKey, FireDecider::paceBudget($context['pace']), $avail);
         }
 
         //stage T9, M7: the Pulsar Mines at the enemy flights that start their move within reach of where the ship ends - shared out with the guns
@@ -1077,16 +1091,23 @@ class ShipDecider
         $at = $ship->getLastMovement();
         $hexKey = 'next|' . $at->position->q . ',' . $at->position->r . '|' . (int)$at->speed . '|' . (int)$at->heading . '|' . (int)$swap;
         $distance = self::distances($ship, $context['enemies']);
+        $left = array(); //(plan 10.15) the guns of each kind loaded next turn: a slow gun kept back this turn is
         foreach ($context['guns'] as $index => $gun) {
-            if (!$gun['next'] || isset($firedSlow[$index])) continue;
+            $left[$index] = $gun['count'] - (isset($firedSlow[$index]) ? $firedSlow[$index] : 0);
+            if (!$gun['next'] || $left[$index] <= 0) continue;
             foreach ($context['enemies'] as $e => $enemy) {
                 if (!$gun['weapon']->ignoresLoS && !$clear[$e]) continue;
                 if ($gun['weapon']->range != 0 && $distance[$e] > $gun['weapon']->range) continue;
                 if (!$view->onArc($ship, $gun['weapon'], $enemy['unit'])) continue;
-                $d = self::gunFire($view, $ship, $gun['weapon'], $enemy['unit'], $hexKey, $index, $e) * $gun['count'] * AIConfig::MOVE_UNMOVED_OFFENCE
+                $d = self::gunFire($view, $ship, $gun['weapon'], $enemy['unit'], $hexKey, $index, $e) * $left[$index] * AIConfig::MOVE_UNMOVED_OFFENCE
                     * self::focusFactor($gun, $enemy, $context);
                 if ($d > 0) $damage[$index][$e] = $d;
             }
+        }
+        //plan 10.15: next turn's fire paced too - the guns loaded then, and those back the turn after, against half the battery
+        if ($context['pace'] !== null) {
+            $none = array();
+            self::pace($view, $ship, $context, $damage, $none, $hexKey, self::nextPaceBudget($context, $firedSlow), $left);
         }
 
         $inward = self::lines($view, $ship, $context['enemies'], true);
@@ -1102,6 +1123,70 @@ class ShipDecider
 
         return array('offence' => self::removed($damage, self::targetsFrom($view, $ship, $context['enemies'])), 'danger' => self::lost($incoming, $context['health'], $context['worth']),
             'nearest' => self::nearest($ship, $context['quarry']));
+    }
+
+    /* Plan 10.15 - the PACED slow guns' fire as FireDecider will give it (paceBudget), in $damage (gun index => enemy index => damage, as
+       fireTerms and nextTerms build it; $avail: gun index => how many of the kind it was priced for). A kind whose best shot is at
+       FIRE_PACE_CHANCE or better fires whole and spends the budget; the poorer kinds share what is left, the most damaging gun first; the
+       rest of a kind is kept: its rows scaled to the guns that fire, $fired (index => guns fired) set for each paced kind priced. The chance
+       is the real formula's, arcs left out, cached as the committed test's ($arcFreeChance, by $hexKey). */
+    private static function pace(AIView $view, $ship, array $context, array &$damage, array &$fired, $hexKey, $budget, array $avail)
+    {
+        $priced = array(); //the paced kinds with a shot here
+        foreach ($damage as $index => $row) {
+            if (is_int($index) && count($row) > 0 && !empty($context['guns'][$index]['paced']) && $avail[$index] > 0) $priced[] = $index;
+        }
+        //every one of them within the budget: nothing is kept whatever the chances - the same answer without asking them (decision time)
+        $total = 0;
+        foreach ($priced as $index) $total += $avail[$index];
+        if ($total <= $budget) {
+            foreach ($priced as $index) $fired[$index] = $avail[$index];
+            return;
+        }
+
+        $poorer = array();
+        foreach ($damage as $index => $row) {
+            if (!is_int($index) || count($row) == 0 || empty($context['guns'][$index]['paced']) || $avail[$index] <= 0) continue;
+            $e = array_search(max($row), $row);
+            if (!isset(self::$arcFreeChance[$hexKey][$index][$e])) {
+                self::$arcFreeChance[$hexKey][$index][$e] = (float)$view->chanceOf($ship, $context['guns'][$index]['weapon'], $context['enemies'][$e]['unit'], false);
+            }
+            if (self::$arcFreeChance[$hexKey][$index][$e] >= AIConfig::FIRE_PACE_CHANCE) {
+                $budget -= $avail[$index];
+                $fired[$index] = $avail[$index];
+            } else {
+                $poorer[$index] = max($row) / $avail[$index];
+            }
+        }
+        arsort($poorer);
+        foreach (array_keys($poorer) as $index) {
+            $n = $avail[$index];
+            $fire = max(0, min($n, $budget));
+            $budget -= $fire;
+            $fired[$index] = $fire;
+            if ($fire == $n) continue;
+            if ($fire == 0) {
+                unset($damage[$index]);
+                continue;
+            }
+            foreach ($damage[$index] as $e => $d) $damage[$index][$e] = $d * $fire / $n;
+        }
+    }
+
+    /* Plan 10.15 - next turn's pace budget, after this turn's fire ($firedSlow: gun index => how many fired): the paced guns loaded then (those
+       kept, and those back by then) and those back the turn after (a 2-turn gun fired now among them), against half the battery. */
+    private static function nextPaceBudget(array $context, array $firedSlow)
+    {
+        $counts = $context['pace'];
+        $firedNow = 0;
+        $backAfter = 0;
+        foreach ($firedSlow as $index => $n) {
+            if (empty($context['guns'][$index]['paced'])) continue;
+            $firedNow += $n;
+            if ((int)$context['guns'][$index]['weapon']->getLoadingTime() <= 2) $backAfter += $n;
+        }
+        $loaded = max(0, $counts['ready'][0] - $firedNow) + $counts['ready'][1];
+        return max(0, $loaded + $counts['ready'][2] + $backAfter - intdiv($counts['battery'], 2));
     }
 
     /* What gun $index ($weapon) should do to enemy $e ($target) from the hex the ship stands in, ARC LEFT OUT (AIView::estimate,
