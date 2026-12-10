@@ -62,7 +62,7 @@ class FlightDecider
     //them, those that kept thrust for a combat pivot or more, 'kept' - the pivots kept)
     public static $last = array('strike' => 0, 'intercept' => 0, 'escort' => 0, 'jinking' => 0, 'searched' => 0, 'found' => 0, 'forced' => 0, 'hunt' => 0, 'ramming' => 0,
         'home' => 0, 'docking' => 0, 'jumpAsked' => 0, 'jumpFound' => 0, 'jumping' => 0,
-            'threatened' => 0, 'reserving' => 0, 'kept' => 0);
+            'threatened' => 0, 'reserving' => 0, 'kept' => 0, 'held' => 0);
 
     //Stage T6g: what a place where a flight that must fire cannot is marked down by - more than any other term can make up.
     const MUST = 1.0e6;
@@ -73,7 +73,7 @@ class FlightDecider
     {
         self::$last = array('strike' => 0, 'intercept' => 0, 'escort' => 0, 'jinking' => 0, 'searched' => 0, 'found' => 0, 'forced' => 0, 'hunt' => 0, 'ramming' => 0,
             'home' => 0, 'docking' => 0, 'jumpAsked' => 0, 'jumpFound' => 0, 'jumping' => 0,
-            'threatened' => 0, 'reserving' => 0, 'kept' => 0);
+            'threatened' => 0, 'reserving' => 0, 'kept' => 0, 'held' => 0);
     }
 
     //For the harness and scratch checks only: set to an array and rows() appends its six best places, terms and all.
@@ -190,6 +190,7 @@ class FlightDecider
         //(a flight designed to ram never falls back to escorting: it hunts - see $score below)
         $farOff = ($context['ram'] === null) && ($context['nearest'] > 2 * self::reach($plans, $context['guns']));
         self::$last[($context['home'] === null && !$inReach && $farOff && !$context['lastStand']) ? 'escort' : $context['mission']]++;
+        if ($context['hold'] !== null && $context['home'] === null && $context['ram'] === null) self::$last['held']++; //plan 10.16
 
         /* A SIDE DOWN TO ITS FIGHTERS (stage T6g, AIConfig::FLIGHT_MAX_IDLE_TURNS): with no fleet to keep with, each hex short of
            the target costs at every distance - the flight does not fly further off than it must; and a flight that MUST fire this
@@ -236,7 +237,8 @@ class FlightDecider
             }
             $s = $j['offence'] - $context['dangerWeight'] * $j['danger'] - $j['hazard'] - $context['support'] * $j['apart']
                 - AIConfig::FLIGHT_COST_SLOW * $j['slow'] //(2026-11-26) under speed 5 a flight loses initiative
-                + $j['reserve']; //G4d: the return fire its kept pivots buy against enemy flights yet to move
+                + $j['reserve'] //G4d: the return fire its kept pivots buy against enemy flights yet to move
+                - $context['holdCost'] * $j['held']; //plan 10.16: moving first, held by the fleet line
             //(2026-11-29, plan 10.14) near the enemy, thrust kept for three turns - two at the most
             if ($context['engage'] !== null) $s -= $context['engage']['costThree'] * $j['overThree'] + $context['engage']['costTwo'] * $j['overTwo'];
             //down to its fighters: within FLIGHT_LEASH of the target where it can be, else as near as it gets - before anything else
@@ -707,6 +709,31 @@ class FlightDecider
 
         $health = $view->healthLeft($flight);
         $lastStand = Posture::lastStand($view); //stage T6g: the side down to its fighters
+
+        /* Plan 10.16 (the skill 'approach'; the user's ruling of 2026-12-10 - "a bit more leniency for fighters (whilst maintaining the behaviour
+           that if the fighter rolls badly on Initiative it tends to stay safe with it's fleet)"): a flight that moves BEFORE the enemy ship
+           nearest it is held by the fleet's line (ShipDecider::fleetLine) FLIGHT_APPROACH_LEAD inside it - each hex it ends nearer that enemy
+           than the line allows costs what a ship's line costs (MOVE_FORMATION_PER_HEX hexes of its own value), so a real shot still pays for
+           going on; one that moves after it is free, as before. A flight never gets a ship's pull, and the side down to its fighters has no
+           line to keep to. */
+        $hold = null;
+        $enemyShips = array();
+        if ($view->skill('approach') && !$lastStand) {
+            $enemyShips = ShipDecider::enemyShips($view);
+            $first = null;
+            $closest = PHP_INT_MAX;
+            foreach ($enemyShips as $unit) {
+                $d = $flight->getHexPos()->distanceTo($unit->getHexPos());
+                if ($d < $closest) {
+                    $closest = $d;
+                    $first = $unit;
+                }
+            }
+            if ($first !== null && !$view->hasMoved($first, $flight)) {
+                $line = ShipDecider::fleetLine($view, $flight, $enemyShips);
+                if ($line !== null) $hold = $line - AIConfig::FLIGHT_APPROACH_LEAD;
+            }
+        }
         $hunting = count($ramCraft) > 0 && count($quarry) > 0;
         //stage T9, M11: a dry flight with a carrier to reload it goes home (HangarDecider::home - null when it does not)
         //(home() asks Posture::usableGuns itself: gunGroups still lists a gatling whose rounds are spent)
@@ -722,7 +749,9 @@ class FlightDecider
             //the level's skills (stage T5f): what the flight's own losses count for, an enemy yet to move, staying together
             'dangerWeight' => (float)$view->skill('flightDanger'), 'unmovedDanger' => (float)$view->skill('unmovedDanger'), 'support' => $support,
             //G4d: the enemy flights yet to move that could jump it, its guns' gain per pivot kept, a combat pivot's cost
-            'threats' => $threats, 'gains' => $gains, 'pivotCost' => $pivotCost, 'fullPivots' => $fullPivots);
+            'threats' => $threats, 'gains' => $gains, 'pivotCost' => $pivotCost, 'fullPivots' => $fullPivots,
+            //plan 10.16: the nearest an enemy ship may be where it ends (null: free), the enemy ships, and what a hex nearer costs
+            'hold' => $hold, 'enemyShips' => $enemyShips, 'holdCost' => AIConfig::MOVE_FORMATION_PER_HEX * AIConfig::MOVE_HEX_VALUE * max(1, $view->value($flight)));
     }
 
     /* G4d: what keeping combat pivots adds to a gun's reach of approach directions - pivots kept (0..CombatPivotDecider::MOST) => the share
@@ -960,6 +989,14 @@ class FlightDecider
                 else $fleet = min($fleet, $flight->getHexPos()->distanceTo($mine->getHexPos()));
             }
 
+            //plan 10.16: how many hexes nearer the enemy ship nearest it than the fleet line holds a flight that moves first
+            $held = 0;
+            if ($context['hold'] !== null) {
+                $near = PHP_INT_MAX;
+                foreach ($context['enemyShips'] as $unit) $near = min($near, $flight->getHexPos()->distanceTo($unit->getHexPos()));
+                if ($near !== PHP_INT_MAX) $held = max(0, $context['hold'] - $near);
+            }
+
             $board = $hazards->judge($flight, $start, $plan, $context['worth']);
             //each target's health from where the flight stands: the section its hits go through (stage T5f - Normal and Hard)
             $targets = ShipDecider::targetsFrom($view, $flight, $context['enemies']);
@@ -996,6 +1033,7 @@ class FlightDecider
             'slow' => max(0, AIConfig::MOVE_MIN_SPEED - (int)$plan['speed']), 'leash' => $leash, //(2026-11-26: 'slow' - points under speed 5)
             'ram' => $ram, 'jink' => (int)$jink, 'beyondRam' => $beyondRam, 'overThree' => $overThree, 'overTwo' => $overTwo,
             'reserve' => $reserve, 'pivots' => $pivots, //G4d
+            'held' => $held, //plan 10.16
             //stage T9, M11: hexes from where the carrier of a flight going home will be
             'home' => ($context['home'] !== null) ? $plan['position']->distanceTo($context['home']['hex']) : 0);
     }

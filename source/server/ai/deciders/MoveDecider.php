@@ -113,6 +113,7 @@ class MoveDecider
                 . ($f['searched'] > 0 ? '; ' . $f['found'] . ' of ' . $f['searched'] . ' less covered places reached' : '')
                 . ($f['jumpAsked'] > 0 || $f['jumping'] > 0 ? '; ' . $f['jumping'] . ' jumping an enemy flight from astern (' . $f['jumpFound'] . ' of ' . $f['jumpAsked'] . ' approaches reached)' : '')
                 . ($f['threatened'] > 0 ? '; ' . $f['reserving'] . ' of ' . $f['threatened'] . ' flights that enemy flights yet to move could jump kept thrust for ' . $f['kept'] . ' combat pivots' : '')
+                . ($f['held'] > 0 ? '; ' . $f['held'] . ' moving before the enemy ship nearest them, held by the fleet line' : '') //plan 10.16
                 . ($f['forced'] > 0 ? '; ' . $f['forced'] . ' MUST FIRE this turn (no shot for ' . (AIConfig::FLIGHT_MAX_IDLE_TURNS - 1) . ' turns, the side down to its fighters)' : '');
         }
         if (count($parts) > 0 && $hazards->describe() !== '') $parts[] = 'board: ' . $hazards->describe();

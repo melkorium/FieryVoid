@@ -75,6 +75,8 @@ class AIView
     private $seed = 0;
     //The enemy unit id the fleet's heavy guns go for this Movement phase (stage T5f-3, the skill 'fleetFocus'), or null.
     public $focus = null;
+    //Plan 10.16: the bot's ships that move with the fleet, worked out once for this view (ShipDecider::fleetTable) - null until asked.
+    public $fleet = null;
 
     public function __construct(TacGamedata $gamedata, $botId, $level = AIConfig::DEFAULT_LEVEL, $seed = 0)
     {
