@@ -1778,6 +1778,8 @@ class AIView
             $armour = 0;
         }
 
+        if ($target instanceof FighterFlight) return self::craftCapped($weapon, $target, $average, $armour);
+
         if ($weapon->damageType === 'Raking') {
             //armour comes off every rake
             $rake = max(1, (int)$weapon->getRakeSize());
@@ -1786,6 +1788,34 @@ class AIView
         }
 
         return max(0.5, $average - $armour);
+    }
+
+    /* What one hit takes off a flight (the user, 2026-12-10: "capping fighter damage at the craft's remaining structure ... except for weapons
+       like Pulse weapons whose shots can be distributed across multiple fighters in a flight"). The hit lands on ONE craft - the healthiest
+       when every craft can die (FighterFlight::getHitSystem) - and what it does past that craft's structure is lost (Weapon::getOverkillSystem:
+       no overkill on a flight); a raking hit there is a Standard one (Weapon::damage), armour once. So: the damage past armour, no more than the
+       healthiest craft has left, the weapon's damage taken as spread evenly from its least to its most (the dice's own shape is not asked).
+       A linked weapon's shots all land on one craft (Weapon::damage's linkedHit), so each shot gets its share of that craft. Each pulse of a
+       Pulse weapon (each shot of a multi-shot one) is its own hit, and the hits go craft to craft: one is capped, the volley is not - the
+       user's exception. Was: the sample craft's armour and no cap - a Heavy Laser priced at 27 a hit on 15-point Thunderbolts. */
+    private static function craftCapped(Weapon $weapon, FighterFlight $flight, $average, $armour)
+    {
+        $perHit = $average - $armour;
+        if ($perHit <= 0) return 0.5;
+        $structure = 0;
+        foreach ($flight->systems as $craft) {
+            if ($craft instanceof Fighter && !$craft->isDestroyed()) $structure = max($structure, $craft->getRemainingHealth());
+        }
+        if ($structure <= 0) return max(0.5, $perHit);
+        if ($weapon->isLinked) $structure = $structure / max(1, (int)$weapon->shots);
+        //what the hit does past the craft's structure, its damage spread evenly over [lo, hi] past it
+        $half = max(0, ($weapon->maxDamage - $weapon->minDamage) / 2);
+        $lo = $perHit - $half - $structure;
+        $hi = $perHit + $half - $structure;
+        if ($hi <= 0) $excess = 0;
+        else if ($lo >= 0) $excess = ($lo + $hi) / 2;
+        else $excess = $hi * $hi / (2 * ($hi - $lo));
+        return max(0.5, $perHit - $excess);
     }
 
     /* The armour $system puts up against $weapon, in the engine's order (Weapon::getSystemArmourComplete): the system's own armour, then the

@@ -978,6 +978,8 @@ class ShipDecider
             else $incoming[] = array($d * $context['unmovedDanger'], $view->exposureUnmoved($ship, $enemy['unit']));
         }
 
+        self::shipsFirst($view, $ship, $context, $damage, $hexKey); //the slow guns kept for a ship, as the Fire phase keeps them (FireDecider::shipsFirst)
+
         /* Plan 10.15: the slow guns as the Fire phase will pace them - so four guns on a target under FIRE_PACE_CHANCE are worth what the two
            that would fire are (the user's notes on game 6515: Sunhawks "too focused on lining up the enemy for a shot with all 4"), and the
            ones kept count next turn (firedSlow) */
@@ -1408,6 +1410,7 @@ class ShipDecider
                 if ($d > 0) $damage[$index][$e] = $d;
             }
         }
+        self::shipsFirst($view, $ship, $context, $damage, $hexKey); //next turn's slow guns kept for a ship too
         //plan 10.15: next turn's fire paced too - the guns loaded then, and those back the turn after, against half the battery
         if ($context['pace'] !== null) {
             $none = array();
@@ -1474,6 +1477,35 @@ class ShipDecider
                 continue;
             }
             foreach ($damage[$index] as $e => $d) $damage[$index][$e] = $d * $fire / $n;
+        }
+    }
+
+    /* SHIPS FIRST IN THE MOVEMENT (the user, 2026-12-10, on the Fire phase's rule FireDecider::shipsFirst - the skill 'shipsFirst': "This feels
+       like a disconnect we should fix"). A slow gun kind (more than a turn of loading) whose row in $damage (gun index => enemy index =>
+       damage, as fireTerms and nextTerms build it) holds an enemy SHIP at its floor or better (FireDecider::minimumChance) loses its FLIGHT
+       entries: the Fire phase offers it no flight then, so a place is worth no more for turning a heavy gun onto fighters it would not fire
+       at. Where it has no ship shot that good, the flights stay - it takes them then. The chance is the real formula's, arcs left out (the
+       rows are those the arc holds), cached as the committed test's ($arcFreeChance, by $hexKey). */
+    private static function shipsFirst(AIView $view, $ship, array $context, array &$damage, $hexKey)
+    {
+        if (!$view->skill('shipsFirst')) return;
+        $premium = $view->skill('pulsePremium');
+        foreach ($damage as $index => $row) {
+            if (!is_int($index) || empty($context['guns'][$index]['slow'])) continue;
+            $weapon = $context['guns'][$index]['weapon'];
+            $flights = array();
+            $shipShot = false;
+            foreach ($row as $e => $d) {
+                $unit = $context['enemies'][$e]['unit'];
+                if ($unit instanceof FighterFlight) {
+                    $flights[] = $e;
+                    continue;
+                }
+                if ($shipShot || $d <= 0) continue;
+                if (!isset(self::$arcFreeChance[$hexKey][$index][$e])) self::$arcFreeChance[$hexKey][$index][$e] = (float)$view->chanceOf($ship, $weapon, $unit, false);
+                if (self::$arcFreeChance[$hexKey][$index][$e] >= FireDecider::minimumChance($weapon, false, $premium)) $shipShot = true;
+            }
+            if ($shipShot) foreach ($flights as $e) unset($damage[$index][$e]);
         }
     }
 
