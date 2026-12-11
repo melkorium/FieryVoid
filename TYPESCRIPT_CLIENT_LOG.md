@@ -1378,6 +1378,18 @@ Built bundles are committed to git: `UI.bundle.js`, `game.legacy.bundle.js`, `ga
 - Tests extended: weaponManager.hitchance (stand-in pod / array classes and gates, hashed so the fixture's random stream is unchanged; arrays sharing targets; crafts whose only other order is a ram; `systems.getOutput`); shipMovement (`canGravRotate`, `confirm` yes / no / left open, `moveLock` absent on some seeds, new guards); shipTooltip (`canAllocateEwNow`, `canDeallocateEwNow`, `getScannerOutput`, a RestrictedEW C&C; EW pools `[2, 10, 20]`, was `[0, 2, 5]`; guards lowered: `.tt-close` clicks 10 -> 8, `ew.AssignOEW` 3 -> 1, both explained in the test); classFiles records constructors' non-function statics after construction (`staticsAfter`).
 - Mutations, 40 run: caught except `placeTooltip`'s `break` (equivalent: a later place can't beat 0 covered), the Disruption cost of 3 in `stepperCanAct` (the fixture's menu never offers a DIST stepper) and `alignSide` (jsdom has no layout, so it always returns early). No browser run: the remaining untested pieces are visual.
 
+### TS-only intended differences (since 2026-12-10)
+Behaviour changed in the TS client only (the legacy client is a frozen `?client=legacy` backup); each comparison test that
+reaches it accepts exactly that difference, named in a header comment, and still compares everything else.
+- **2026-12-11, `gamelobby.ts` `cpuHullBlock` (Tactical AI G3, bases and OSATs):** a CPU player may field a base (`base` /
+  `smallBase`) and an OSAT that is neither a flight (a MicroSAT) nor a mine - it answers null for them, mirroring the server's
+  `ShipMover::staticKind` exception in `AIConfig::cpuUnitBlock`; legacy still answers "a base" / "an OSAT". Terrain, MicroSATs,
+  mines and Mindrider drives are refused as before. `gamelobby.fleet.compare.test.ts` puts the same rule in front of the
+  legacy reference's `cpuHullBlock` (so `data-cpu` and the CPU filter downstream are still compared), and its `mine` blueprints
+  now carry `osat` on even ids, as a real Mine class does (Mine extends OSAT) - by id parity, so the seeded stream is unchanged.
+  Checked: 3 deliberate breaks of the new lines (drop `!ship.flight`, drop `!ship.mine`, drop `smallBase`) each fail the test
+  (7 / 14 / 4 failures); the `!ship.mine` break survived until the mine blueprints carried `osat`. No browser run.
+
 ## From the retired plan (2026-12-03)
 
 TYPESCRIPT_CLIENT_PLAN.md was retired on 2026-12-03 (the port is essentially done; git history keeps it). Its still-useful tail is kept here.

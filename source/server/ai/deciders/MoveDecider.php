@@ -48,6 +48,7 @@ class MoveDecider
         self::$pending = array();
         FlightDecider::reset();
         ShipDecider::reset();
+        BaseDefence::reset(); //G3
         JumpDecider::reset();
         //The seat's level and seed (stage T5f): the view answers what the bot is able to do (AIView::skill) for every decider.
         $view = new AIView($gamedata, $botId, AIConfig::seatLevel($seat), AIConfig::seatSeed($seat));
@@ -114,6 +115,7 @@ class MoveDecider
                 . ($f['jumpAsked'] > 0 || $f['jumping'] > 0 ? '; ' . $f['jumping'] . ' jumping an enemy flight from astern (' . $f['jumpFound'] . ' of ' . $f['jumpAsked'] . ' approaches reached)' : '')
                 . ($f['threatened'] > 0 ? '; ' . $f['reserving'] . ' of ' . $f['threatened'] . ' flights that enemy flights yet to move could jump kept thrust for ' . $f['kept'] . ' combat pivots' : '')
                 . ($f['held'] > 0 ? '; ' . $f['held'] . ' moving before the enemy ship nearest them, held by the fleet line' : '') //plan 10.16
+                . ($f['leashed'] > 0 ? '; ' . $f['leashed'] . ' on the attack leash (' . AIConfig::BASE_ATTACK_RADIUS . ' hexes from the base)' : '') //G3
                 . ($f['forced'] > 0 ? '; ' . $f['forced'] . ' MUST FIRE this turn (no shot for ' . (AIConfig::FLIGHT_MAX_IDLE_TURNS - 1) . ' turns, the side down to its fighters)' : '');
         }
         if (count($parts) > 0 && $hazards->describe() !== '') $parts[] = 'board: ' . $hazards->describe();
@@ -140,6 +142,15 @@ class MoveDecider
            server's - AutomatedMovement plots its seek when this activation is committed, whatever is posted for it - so the bot posts
            nothing for it, as the page does (movement.js isMovementReady). */
         if (!empty($ship->remoteControl) && AutomatedMovement::isUnderAutomatedControl($ship, $gamedata)) return array();
+        /* G3 (plan 10.10 "G3 - bases and OSATs"): a STATIC unit - a base posts its forced rotation (ShipMover::forcedRotation), an OSAT
+           the facing ShipDecider scores best of the ones it can reach (ShipMover::staticPlans). No mover (destroyed, already given its
+           orders...): nothing - never the straight-on fallback. */
+        if (ShipMover::staticKind($ship) !== null) {
+            $static = ShipMover::forStatic($ship, $gamedata);
+            if ($static === null) return array();
+            if ($static->staticMode() === 'base') return $static->rows();
+            return ShipDecider::rows($view, $static, $ship, $hazards);
+        }
         $mover = ShipMover::forShip($ship, $gamedata);
         if ($mover !== null && $mover->isFlight()) {
             $flights++;

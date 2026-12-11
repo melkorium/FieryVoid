@@ -287,6 +287,7 @@ spl_autoload_register(
                 'baroon' => '/server/model/ships/usuuth/baroon.php',
                 'barque' => '/server/model/ships/raiders/barque.php',
                 'bascoutcarrier' => '/server/model/ships/beltalliance/baScoutCarrier.php',
+                'basedefence' => '/server/ai/BaseDefence.php',
                 'basentinelftr' => '/server/model/ships/beltalliance/baSentinelFtr.php',
                 'basentinelftram' => '/server/model/ships/beltalliance/baSentinelFtrAM.php',
                 'baseship' => '/server/model/ships/ShipClasses.php',

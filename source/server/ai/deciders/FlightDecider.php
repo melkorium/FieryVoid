@@ -59,10 +59,11 @@ class FlightDecider
     //(stage T9, M11: 'home' - flights going home to reload, 'docking' - of them, those flown into their carrier's hex to dock)
     //(G4c: 'jumpAsked' / 'jumpFound' - approaches into a moved enemy flight's hex asked of the aimed search / reached; 'jumping' - flights
     //that end in one, in from astern or a rear quarter. G4d: 'threatened' - flights enemy flights yet to move could jump, 'reserving' - of
-    //them, those that kept thrust for a combat pivot or more, 'kept' - the pivots kept)
+    //them, those that kept thrust for a combat pivot or more, 'kept' - the pivots kept. Plan 10.16: 'held' - held by the fleet line. G3:
+    //'leashed' - flights on the base defence's attack leash)
     public static $last = array('strike' => 0, 'intercept' => 0, 'escort' => 0, 'jinking' => 0, 'searched' => 0, 'found' => 0, 'forced' => 0, 'hunt' => 0, 'ramming' => 0,
         'home' => 0, 'docking' => 0, 'jumpAsked' => 0, 'jumpFound' => 0, 'jumping' => 0,
-            'threatened' => 0, 'reserving' => 0, 'kept' => 0, 'held' => 0);
+            'threatened' => 0, 'reserving' => 0, 'kept' => 0, 'held' => 0, 'leashed' => 0);
 
     //Stage T6g: what a place where a flight that must fire cannot is marked down by - more than any other term can make up.
     const MUST = 1.0e6;
@@ -73,7 +74,7 @@ class FlightDecider
     {
         self::$last = array('strike' => 0, 'intercept' => 0, 'escort' => 0, 'jinking' => 0, 'searched' => 0, 'found' => 0, 'forced' => 0, 'hunt' => 0, 'ramming' => 0,
             'home' => 0, 'docking' => 0, 'jumpAsked' => 0, 'jumpFound' => 0, 'jumping' => 0,
-            'threatened' => 0, 'reserving' => 0, 'kept' => 0, 'held' => 0);
+            'threatened' => 0, 'reserving' => 0, 'kept' => 0, 'held' => 0, 'leashed' => 0);
     }
 
     //For the harness and scratch checks only: set to an array and rows() appends its six best places, terms and all.
@@ -191,6 +192,7 @@ class FlightDecider
         $farOff = ($context['ram'] === null) && ($context['nearest'] > 2 * self::reach($plans, $context['guns']));
         self::$last[($context['home'] === null && !$inReach && $farOff && !$context['lastStand']) ? 'escort' : $context['mission']]++;
         if ($context['hold'] !== null && $context['home'] === null && $context['ram'] === null) self::$last['held']++; //plan 10.16
+        if ($context['leash'] !== null && $context['home'] === null && $context['ram'] === null) self::$last['leashed']++; //G3
 
         /* A SIDE DOWN TO ITS FIGHTERS (stage T6g, AIConfig::FLIGHT_MAX_IDLE_TURNS): with no fleet to keep with, each hex short of
            the target costs at every distance - the flight does not fly further off than it must; and a flight that MUST fire this
@@ -238,7 +240,8 @@ class FlightDecider
             $s = $j['offence'] - $context['dangerWeight'] * $j['danger'] - $j['hazard'] - $context['support'] * $j['apart']
                 - AIConfig::FLIGHT_COST_SLOW * $j['slow'] //(2026-11-26) under speed 5 a flight loses initiative
                 + $j['reserve'] //G4d: the return fire its kept pivots buy against enemy flights yet to move
-                - $context['holdCost'] * $j['held']; //plan 10.16: moving first, held by the fleet line
+                - $context['holdCost'] * $j['held'] //plan 10.16: moving first, held by the fleet line
+                - $context['holdCost'] * $j['baseOver']; //G3: each hex beyond the base defence's attack leash
             //(2026-11-29, plan 10.14) near the enemy, thrust kept for three turns - two at the most
             if ($context['engage'] !== null) $s -= $context['engage']['costThree'] * $j['overThree'] + $context['engage']['costTwo'] * $j['overTwo'];
             //down to its fighters: within FLIGHT_LEASH of the target where it can be, else as near as it gets - before anything else
@@ -751,7 +754,9 @@ class FlightDecider
             //G4d: the enemy flights yet to move that could jump it, its guns' gain per pivot kept, a combat pivot's cost
             'threats' => $threats, 'gains' => $gains, 'pivotCost' => $pivotCost, 'fullPivots' => $fullPivots,
             //plan 10.16: the nearest an enemy ship may be where it ends (null: free), the enemy ships, and what a hex nearer costs
-            'hold' => $hold, 'enemyShips' => $enemyShips, 'holdCost' => AIConfig::MOVE_FORMATION_PER_HEX * AIConfig::MOVE_HEX_VALUE * max(1, $view->value($flight)));
+            'hold' => $hold, 'enemyShips' => $enemyShips, 'holdCost' => AIConfig::MOVE_FORMATION_PER_HEX * AIConfig::MOVE_HEX_VALUE * max(1, $view->value($flight)),
+            //G3: the base defence's leash on a flight - the attack group's (null: none); each hex beyond it costs holdCost
+            'leash' => $lastStand ? null : BaseDefence::leash($view, $flight));
     }
 
     /* G4d: what keeping combat pivots adds to a gun's reach of approach directions - pivots kept (0..CombatPivotDecider::MOST) => the share
@@ -996,6 +1001,8 @@ class FlightDecider
                 foreach ($context['enemyShips'] as $unit) $near = min($near, $flight->getHexPos()->distanceTo($unit->getHexPos()));
                 if ($near !== PHP_INT_MAX) $held = max(0, $context['hold'] - $near);
             }
+            //G3: hexes beyond the base defence's attack leash
+            $baseOver = ($context['leash'] !== null) ? BaseDefence::over($context['leash'], $flight->getHexPos()) : 0;
 
             $board = $hazards->judge($flight, $start, $plan, $context['worth']);
             //each target's health from where the flight stands: the section its hits go through (stage T5f - Normal and Hard)
@@ -1034,6 +1041,7 @@ class FlightDecider
             'ram' => $ram, 'jink' => (int)$jink, 'beyondRam' => $beyondRam, 'overThree' => $overThree, 'overTwo' => $overTwo,
             'reserve' => $reserve, 'pivots' => $pivots, //G4d
             'held' => $held, //plan 10.16
+            'baseOver' => $baseOver, //G3
             //stage T9, M11: hexes from where the carrier of a flight going home will be
             'home' => ($context['home'] !== null) ? $plan['position']->distanceTo($context['home']['hex']) : 0);
     }

@@ -3985,11 +3985,15 @@ return {
 	},
 
 	/* Why a CPU player cannot fly a unit of this blueprint, or null - the kinds ShipMover never plots for.
-	   ⚠️ MIRROR PAIR with ShipMover::unsupportedHullReason (source/server/ai/ShipMover.php): add a kind there, add it here. */
+	   ⚠️ MIRROR PAIR with ShipMover::unsupportedHullReason (source/server/ai/ShipMover.php): add a kind there, add it here -
+	   and with AIConfig::cpuUnitBlock's static exception (ShipMover::staticKind). */
 	cpuHullBlock: function cpuHullBlock(ship: ShipBlueprint) {
 		//(stage T9, M2 - 2026-11-24: remote-controlled flights, the Orieni Hunter-Killers, are flown by the AI since)
 		if (ship.shipSizeClass == 5) return "terrain";
-		if (ship.base || ship.smallBase) return "a base";
+		//G3 (2026-12-11, TACTICAL_AI_PLAN 10.10 "G3 - bases and OSATs"): a base and an OSAT that is neither a flight (a MicroSAT) nor
+		//a mine may be fielded since - ShipMover::staticKind. TS-only: the legacy client (frozen) still hides them.
+		if (ship.base || ship.smallBase) return null;
+		if (ship.osat && !ship.flight && !ship.mine) return null;
 		if (ship.osat) return "an OSAT";
 		if (ship.mine) return "a mine";
 		if (ship.mindrider) return "a Mindrider drive";

@@ -54,6 +54,7 @@ class JumpDecider
 
         foreach ($view->myUnits() as $ship) {
             if ($ship instanceof FighterFlight || !empty($ship->mine) || $ship->isTerrain()) continue;
+            if (ShipMover::staticKind($ship) !== null) continue; //G3: a base or an OSAT stays - it holds its ground (and cannot move to a jump point)
             if ($view->unitBlock($ship) !== null) continue;
             $engine = self::engine($ship, $view->turn, true);
             if ($engine === null) continue;

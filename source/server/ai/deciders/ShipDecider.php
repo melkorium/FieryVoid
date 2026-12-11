@@ -217,7 +217,8 @@ class ShipDecider
 
         $hz = $j['board'];
         self::$last[] = sprintf('%s: %s; fire %.0f, launch %.0f, danger %.0f, next %.0f/%.0f, %d hexes off, speed %d (ceiling %d)%s%s%s%s',
-            $ship->name, count($plan['actions']) ? self::describe($plan['actions'], $plan['extras']) : 'straight on',
+            $ship->name, !empty($context['osat']) ? sprintf('OSAT facing %d (turned %d)', (int)$plan['facing'], count($plan['actions'])) //G3
+                : (count($plan['actions']) ? self::describe($plan['actions'], $plan['extras']) : 'straight on'),
             $j['offence'], $j['launch'], $j['danger'], $j['nextOffence'], $j['nextDanger'], $j['nearest'], (int)$plan['speed'], isset($j['ceiling']) ? $j['ceiling'] : $context['safe'],
             empty($plan['overthrust']) ? '' : '; OVERTHRUST ' . implode(', ', array_map(function ($id, $x) { return "#$id +$x"; }, array_keys($plan['overthrust']), $plan['overthrust'])),
             $shortened !== null ? '; last turn shortened' : '',
@@ -227,7 +228,10 @@ class ShipDecider
             //plan 10.16: what the ship was closing to - its fighting range, the distance it was pulled to, the fleet's line
             . ($context['approach'] !== null ? sprintf('; range %d%s, pull to %d (%s)', $context['approach']['range'],
                 ($context['approach']['lock'] <= 0) ? ' (no lock)' : (($context['approach']['lock'] > $context['approach']['held']) ? sprintf(' (lock %d assumed)', $context['approach']['lock']) : ''), $context['approach']['target'],
-                ($context['approach']['line'] === null) ? 'no line' : 'line ' . $context['approach']['line']) : '');
+                ($context['approach']['line'] === null) ? 'no line' : 'line ' . $context['approach']['line']) : '')
+            //G3: the base defence - the ship's role, how far from the nearest base it ends, its leash
+            . ($context['leash'] !== null ? sprintf('; %s (base %d hexes, leash %d)', $context['leash']['role'], BaseDefence::distance($context['leash'], $plan['position']),
+                $context['leash']['radius']) : '');
 
         if (is_array(self::$trace)) {
             uasort($judged, function ($a, $b) { return $b['score'] <=> $a['score']; });
@@ -273,6 +277,7 @@ class ShipDecider
        Stage T5f-8: the search stops at $deadline (AIConfig::cpuSeconds) with the plainest plans found so far, and sets $cut. */
     private static function candidates(ShipMover $mover, $shorten = true, $extended = false, $deadline = null, &$cut = false)
     {
+        if ($mover->staticMode() !== null) return $mover->staticPlans(); //G3: an OSAT's reachable facings (a base's one plan)
         /* Stage T5e: a roll or pivot carried over from last turn may be STOPPED anywhere in the move (a non-gravitic hull
            can neither turn nor slip while it rolls) - the search tries the stop. It starts none: variants() does that. */
         $now = $mover->state();
@@ -697,9 +702,11 @@ class ShipDecider
             //judged without this turn's engine boost (Hard's power, stage T5f-4): next turn may not have it
             'turnable' => $mover->fastestTurnable(false), 'safe' => $mover->safeSpeed(AIConfig::MOVE_SAFE_TURN_SHARE, false), 'engage' => $engage,
             'approach' => $approach,
+            'leash' => BaseDefence::leash($view, $ship), //G3: the base defence's leash on the ship (null: none)
             'hexValue' => max(1, $view->value($ship)) * AIConfig::MOVE_HEX_VALUE, 'value' => max(1, $view->value($ship)),
             'fullValue' => max(1, (int)$ship->pointCost + (int)$ship->pointCostEnh), //AIView::value with all its combat value left
             'agile' => !empty($ship->agile), 'gravitic' => !empty($ship->gravitic),
+            'osat' => ($mover->staticMode() === 'osat'), //G3: judgeNow prices an OSAT's turn (the -1 on its shots)
             'pivotingAtStart' => $now['pivoting'], 'rollingAtStart' => $now['rolling'],
             'alignedAtStart' => ($now['facing'] == $now['heading'] || $now['facing'] == Mathlib::addToHexFacing($now['heading'], 3)));
     }
@@ -764,9 +771,15 @@ class ShipDecider
                time, takes 3 off every shot of the ship - the engine's own rule (Weapon::calculateHitBase), its rows stood in. */
             for ($i = 0; $i < $m['pivots']; $i++, $markers++) $ship->movement[] = self::marker('pivotright', $ship->getLastMovement(), $view->turn);
             for ($i = 0; $i < $m['rolls']; $i++, $markers++) $ship->movement[] = self::marker('roll', $ship->getLastMovement(), $view->turn);
-            $key = $plan['position']->q . ',' . $plan['position']->r . ',' . $plan['facing'] . '|' . $m['pivots'] . '|' . $m['rolls']
+            /* G3: an OSAT that turned this turn takes 1 off every shot (weapon.php: OSAT and Movement::hasTurned) - its turn stood in */
+            $osatTurned = !empty($context['osat']) && count($plan['actions']) > 0;
+            if ($osatTurned) {
+                $ship->movement[] = self::marker('turnright', $ship->getLastMovement(), $view->turn);
+                $markers++;
+            }
+            $key = $plan['position']->q . ',' . $plan['position']->r . ',' . $plan['facing'] . '|' . $m['pivots'] . '|' . $m['rolls'] . ($osatTurned ? '|t' : '')
                 . (($before !== null) ? '|from ' . $before->position->q . ',' . $before->position->r : '');
-            if (!isset($fire[$key])) $fire[$key] = self::fireTerms($view, $ship, $context, 'now|' . $plan['position']->q . ',' . $plan['position']->r . '|' . $m['pivots'] . '|' . $m['rolls']);
+            if (!isset($fire[$key])) $fire[$key] = self::fireTerms($view, $ship, $context, 'now|' . $plan['position']->q . ',' . $plan['position']->r . '|' . $m['pivots'] . '|' . $m['rolls'] . ($osatTurned ? '|t' : ''));
             $terms = $fire[$key];
             for (; $markers > 0; $markers--) array_pop($ship->movement);
 
@@ -826,6 +839,14 @@ class ShipDecider
             $approach = $a['pull'] * max(0, $terms['nearestShip'] - $a['target']);
             if ($a['hold'] !== null) $shaping += AIConfig::MOVE_FORMATION_PER_HEX * max(0, $a['hold'] - $terms['nearestShip']);
         }
+        /* G3 (plan 10.10 - the base defence): each hex the end lies beyond its role's leash from the nearest live base costs the pull for that
+           hex (the pull earns nothing out there) and BASE_LEASH_PER_HEX hexes - a real shot can still pay for stepping out. */
+        $leashOver = 0;
+        if ($context['leash'] !== null) {
+            $leashOver = BaseDefence::over($context['leash'], $plan['position']);
+            if ($context['approach'] !== null) $approach += $context['approach']['pull'] * $leashOver;
+            $shaping += AIConfig::BASE_LEASH_PER_HEX * $leashOver;
+        }
 
         /* Pivots and rolls (stage T5e): each started (a non-agile pivot's start and its stop), a pivot or roll carried over and
            left running, ending out of alignment without a gravitic drive - a ship expected to die this turn hardly minds (the
@@ -844,7 +865,7 @@ class ShipDecider
         if (!empty($plan['freed'])) $shaping -= $plan['freed'];
 
         return array('offence' => $terms['offence'], 'launch' => $terms['launch'], 'danger' => $terms['danger'], 'ram' => $ram, 'committed' => $terms['committed'],
-            'nextOffence' => 0, 'nextDanger' => 0, 'shaping' => $shaping, 'approach' => $approach, 'nearestShip' => $terms['nearestShip'],
+            'nextOffence' => 0, 'nextDanger' => 0, 'shaping' => $shaping, 'approach' => $approach, 'leash' => $leashOver, 'nearestShip' => $terms['nearestShip'],
             'nearest' => $terms['nearest'], 'closing' => $terms['nearest'], 'ceiling' => $ceiling,
             'hazard' => $board['total'], 'board' => $board,
             //for judgeNext(): the slow guns this turn's fire used, and whether a roll begun now swaps the sides by next turn
@@ -1310,10 +1331,14 @@ class ShipDecider
     public static function fleetLine(AIView $view, $unit, array $enemyShips)
     {
         if (count($enemyShips) == 0) return null;
+        //G3 (the base defence): the line is counted over the unit's own group - a guard has none (its leash holds it)
+        $role = BaseDefence::role($view, $unit);
+        if ($role === 'guard') return null;
         $reaches = array();
         $total = 0.0;
         foreach (self::fleetTable($view) as $id => $entry) {
             if ($id === (int)$unit->id) continue;
+            if ($role !== null && BaseDefence::role($view, $entry['unit']) !== $role) continue;
             $member = $entry['unit'];
             $at = $member->getHexPos();
             $near = PHP_INT_MAX;

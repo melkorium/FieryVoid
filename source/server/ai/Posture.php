@@ -19,7 +19,8 @@
 class Posture
 {
     /* The last assessment (assess()), for TacticalAI::play: array('fight' => can any unit damage an enemy, 'able' => how many can,
-       'units' => how many units the side has on the board, 'seen' => visible enemies, 'own' / 'enemy' => fleet value). */
+       'units' => how many units the side has on the board, 'seen' => visible enemies, 'own' / 'enemy' => fleet value, 'base' => a
+       base of the side still stands - G3). */
     public static $last = null;
 
     /* The side's assessment, on the bot's masked view. Mines are not counted either way: they fire by themselves and decide
@@ -37,21 +38,26 @@ class Posture
         $own = 0;
         $able = 0;
         $units = 0;
+        $base = false;
         foreach ($view->myUnits() as $unit) {
             if (!empty($unit->mine)) continue;
             $units++;
             $own += $view->value($unit);
             if (count($enemies) > 0 && self::canFight($view, $unit, $enemies)) $able++;
+            if (ShipMover::staticKind($unit) === 'base' && !$unit->isDestroyed()) $base = true;
         }
 
-        return self::$last = array('fight' => $able > 0, 'able' => $able, 'units' => $units, 'seen' => count($enemies), 'own' => $own, 'enemy' => $enemyValue);
+        return self::$last = array('fight' => $able > 0, 'able' => $able, 'units' => $units, 'seen' => count($enemies), 'own' => $own, 'enemy' => $enemyValue,
+            'base' => $base);
     }
 
     /* Should the side surrender now? $assessment from assess(); $run = how many turns in a row, ending LAST turn, it could not fight.
        The ruling: this is the second such turn (or later), it is behind on value, and it is turn 3 or later. A turn with no enemy in
-       sight says nothing either way (a cloaked enemy is not a beaten one) - see run(). */
+       sight says nothing either way (a cloaked enemy is not a beaten one) - see run(). G3 (the user, 2026-12-11): "a CPU player with an
+       undestroyed base should never surrender". */
     public static function surrender(array $assessment, $turn, $run)
     {
+        if (!empty($assessment['base'])) return false;
         if ((int)$turn < AIConfig::SURRENDER_EARLIEST_TURN) return false;
         if ($assessment['seen'] == 0 || $assessment['fight']) return false;
         if ($assessment['own'] >= $assessment['enemy']) return false;
