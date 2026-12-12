@@ -1394,6 +1394,22 @@ reaches it accepts exactly that difference, named in a header comment, and still
   a TS-v-PHP parity run over 2,737 classes agreed). Legacy still lists it. `gamelobby.fleet`, `.checks` and `.rest` compare tests
   delete `Marines` from the legacy reference's list after load. No mutation or browser run (user, 2026-12-12: the JS client
   is going soon, so compare-test parity is low priority).
+- **2026-12-12, Deployment-phase hangar docking (`DeploymentPhaseStrategy.ts`, `DeploymentDock.ts`, `ships.ts`; user request):**
+  (1) a flight clicked onto a ship opens the SelectFromShips picker only when that ship would take it (new
+  `DeploymentDock.carrierAcceptsFlightDeployDock`, the same tests as the picker's DOCK button in `SelectFromShips.buildActions`);
+  otherwise the ship is selected (or, if it cannot be selected, the click goes on to the usual placement/tooltip fallback). The
+  arrival-flight same-hex branch uses the same test. (2) The carrier tooltip's "Deploy Flights in Hangar" (`recoverFlights`)
+  is now "Hangar" (`launchFighters` icon), opening the same `confirm.hangarDeployDock` dialog, and shows only while the carrier
+  holds something the dialog can release (new `DeploymentDock.shipHasUndockableDeployDocks`: a queued flight, an LCV on a rail,
+  a ship in a Docking Bay; `forcedDeployDock` units excluded). (3) `unqueueDeployStartDock` re-places an undocked flight on the
+  nearest free hex BESIDE its carrier (neighbours first, then outward through the deployment zone; mines do not block), no longer
+  on the carrier's own hex; an arriving reinforcement still goes back to the carrier's hex (its doorway); no free hex = left
+  where it was. `getShipsInSameHex` gained an optional third argument, `quiet`, so those probes raise no "You cannot deploy on
+  terrain." popup. Tests: new `deploymentDockUndock.test.ts` (17, TS only); `hangar.compare` (two TS-only keys left out, its
+  `movement.deploy` re-placement call dropped from both logs), `deployment.compare` (button rewritten in the legacy log, the two
+  new queries answered with legacy's semantics, two units + three steps added, and a `noRoom` case asserting exactly three steps
+  differ as intended and the button is withheld) and `ships.compare` (a `quiet` case: same answers and calls, minus the
+  in-call popups). Checked: 18 deliberate breaks across the changed lines, all caught. No browser run.
 
 ## From the retired plan (2026-12-03)
 
