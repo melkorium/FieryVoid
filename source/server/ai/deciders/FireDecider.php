@@ -127,7 +127,8 @@ class FireDecider
                         continue;
                     }
                     $rows[] = AIOrderBuilder::fire($unit->id, $shot['target']->id, $shot['weapon']->id, $gamedata->turn, $shot['mode'], $shot['shots'], $shot['damageclass'],
-                        'normal', !empty($shot['split']) ? 'Split' : null); //(stage T9) a split order carries the page's note
+                        'normal', !empty($shot['split']) ? 'Split' : null, //(stage T9) a split order carries the page's note
+                        isset($shot['calledid']) ? (int)$shot['calledid'] : -1); //M1/M14: a Sabotage party's system
                 }
 
                 //(stage T9) a weapon Hard splits has a row per target: its orders go in together, after one another
@@ -587,6 +588,13 @@ class FireDecider
         $arrays = TargetingArrayDecider::plan($view, $plan);
         foreach ($arrays as $row) $plan[] = $row;
 
+        /* M1/M14 (plans/M1_M14_BOARDING_IMPL.md Task 4): BOARDING - a pod flight in a quarry's hex or attached, a claw ship in a grappleable
+           ship's hex or attached: each boarder with marines, one order, at one target, Capture or Sabotage (BoardingDecider). Boarders are no
+           guns of the pick above (AIView::weaponBlock 'boarding'); a claw ship's guns have fired there as any ship's do. After the arrays: a
+           boarding order adds nothing an array helps. */
+        $boardRows = BoardingDecider::fireRows($view, $state);
+        foreach ($boardRows as $row) $plan[] = $row;
+
         //each weapon back in the mode its order is in: the volleys were valued with every candidate in turn
         foreach ($plan as $shot) {
             if ((int)$shot['weapon']->firingMode !== (int)$shot['mode']) $shot['weapon']->changeFiringMode((int)$shot['mode']);
@@ -619,6 +627,7 @@ class FireDecider
             . ($intercepted > 0 ? '; ' . $intercepted . ' slow weapons not fired into the interceptors' : '')
             . ($forced > 0 ? '; ' . $forced . ' fired by flights that must fire (the side down to its fighters)' : '')
             . ($rams > 0 ? '; ' . $rams . ' RAMMING (' . ($designedRams == $rams ? 'designed to ram' : 'last resort, Desperate rule') . ')' : '')
+            . (count($boardRows) > 0 ? '; ' . count($boardRows) . ' boarding (' . BoardingDecider::$last['attaching'] . ' attaching, ' . BoardingDecider::$last['delivering'] . ' delivering)' : '')
             . (count($splitting) > 0 ? '; ' . count($splitting) . ' weapons splitting their shots' : '')
             . ($combined > 0 ? '; ' . $combined . ' combined shots' : '')
             . ($shredded > 0 ? '; ' . $shredded . ' Shredder hex shots' : '')

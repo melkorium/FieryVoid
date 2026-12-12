@@ -89,7 +89,7 @@ class BaseDefence
         try {
             foreach ($table as $id => $entry) {
                 if (isset(self::$roles[$id])) continue;
-                $approach = ShipDecider::approach($view, $entry['unit'], new ShipMover($entry['unit'], $view->gamedata->turn));
+                $approach = ShipDecider::approach($view, $entry['unit'], new ShipMover($entry['unit'], $view->gamedata->turn, 0, ShipMover::riders($entry['unit'], $view->gamedata)));
                 $ranges[$id] = ($approach === null) ? 0 : (int)$approach['range'];
             }
         } finally {

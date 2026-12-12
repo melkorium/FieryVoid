@@ -494,10 +494,11 @@ class AIConfig
          - and with either, a unit that carries weapons and none the AI uses: every one of them on this list (the Ramming Attack and
            the jump engine are not counted - a unit with no other weapon is not hidden by this, a designed rammer included).
        Take a line out when the AI learns its system: the units come back by themselves.
+       M1 2026-12-11: 'Marines' taken out - the AI boards (BoardingDecider; plans/M1_M14_BOARDING_DESIGN.md): every faction's breaching
+       pods and assault shuttles come back. No 'flight' entry is left; the kind stays for the next boarding-like system.
        ⚠️ MIRROR PAIR with gamelobby.js CPU_MISSING_SYSTEMS / cpuMissingSystemBlock (the Store marks its rows once, when it builds them,
        so the page keeps its own copy of the list): change one, change both. A drift shows as a refusal when the slot is readied. */
     const CPU_MISSING_SYSTEMS = array(
-        'Marines' => array('Marines', 'flight'),                    //boarding - the user, 2026-11-23: "we will add Marines later"
         //M9 - every Molecular Slicer (they split by default over a whole hit chart; the Shadows' and customs' too)
         'MolecularSlicerBeamL' => array('Molecular Slicer', 'unit'),
         'MolecularSlicerBeamM' => array('Molecular Slicer', 'unit'),
@@ -781,6 +782,30 @@ class AIConfig
        RAM_AIMED_QUARRY nearest quarry, RAM_AIMED_PLANS that end in its hex at the Fire phase, or as far along the way as it can go */
     const RAM_AIMED_PLANS = 6;
     const RAM_AIMED_QUARRY = 2;
+
+    /* M1 MARINES / M14 GRAPPLING CLAW (plans/M1_M14_BOARDING_DESIGN.md - the user, 2026-12-11: "Mixed" - Capture where the boarders heading
+       for a ship can beat its defenders, else Sabotage its heaviest gun; claw ships grapple a ship that has ALREADY moved this turn).
+       BoardingRules / BoardingDecider. Every value is the implementer's, to be tuned by self-play.
+         BOARD_HORIZON_TURNS   turns (this one included) the capture and sabotage odds look ahead (BoardingRules::captureChance / sabotageKill)
+         BOARD_AIMED_QUARRY / BOARD_AIMED_PLANS  the aimed search a pod flight asks ShipMover for (FlightDecider::boardSearch): its nearest
+                               quarries, and plans ending in each one's hex at the Fire phase (M2's ramSearch shape)
+         BOARD_UNMOVED_SHARE   a boarding place at a quarry yet to move counts this share (its hex at the Fire phase is a forecast)
+         BOARD_GUN_VALUE_SHARE the share of a ship's worth its guns stand for, when a Sabotage party destroys one of them (by its share of
+                               the ship's fire)
+         GRAPPLE_COMMIT_SHARE  a claw ship that grapples rides its host for the rest of the game: that much of its own worth is the price
+         BOARD_PURSUIT         how strongly a pod flight with no boarding place closes on its quarry (its closing term, x FLIGHT_CLOSING_PER_HEX) -
+                               RAM_PURSUIT's, the ram hunt's shape (design 6.2; at 1.0 Easy's score noise outweighed the closing and the
+                               pods drifted - boardingHarness M3)
+         BOARD_RISK_SHARE      a boarding place counts only where its worth is at least this share of the fire the flight takes there (the
+                               same at every level) - design 4's anti-goal: no running through heavy fire into a low-value boarding */
+    const BOARD_HORIZON_TURNS = 6;
+    const BOARD_AIMED_QUARRY = 2;
+    const BOARD_AIMED_PLANS = 6;
+    const BOARD_UNMOVED_SHARE = 0.5;
+    const BOARD_GUN_VALUE_SHARE = 0.6;
+    const GRAPPLE_COMMIT_SHARE = 0.4;
+    const BOARD_PURSUIT = 10.0;
+    const BOARD_RISK_SHARE = 0.5;
 
     /* Stage T9 (the user, 2026-11-23: "Normal and Hard CPU should recognise when energy mines (in a way that can be extended later to cover
        other AoE weapons) are present and deploy in a more spread out way to minimise potential damage from this AoE weapon"). AOE_WEAPONS:

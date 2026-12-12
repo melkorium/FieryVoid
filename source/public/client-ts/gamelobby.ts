@@ -4002,10 +4002,10 @@ return {
 
 	/* Stage T9 - systems the AI does not use yet, by name: [why, what it hides - "flight": every FLIGHT carrying it; "unit": ANY unit
 	   carrying it] (the user, 2026-11-23, on breaching pods: "Hide for now, we will add Marines later"; 2026-11-24, M9: the Molecular
-	   Slicer hides the EA ships carrying it; TACTICAL_AI_PLAN.md 10.10 "Missing systems").
+	   Slicer hides the EA ships carrying it; TACTICAL_AI_PLAN.md 10.10 "Missing systems"). M1 2026-12-11: Marines taken out - the AI
+	   boards; every faction's breaching pods and assault shuttles come back.
 	   ⚠️ MIRROR PAIR with AIConfig::CPU_MISSING_SYSTEMS (source/server/ai/AIConfig.php): change one, change both. */
 	CPU_MISSING_SYSTEMS: {
-		Marines: ["Marines", "flight"],
 		//M9 - every Molecular Slicer
 		MolecularSlicerBeamL: ["Molecular Slicer", "unit"],
 		MolecularSlicerBeamM: ["Molecular Slicer", "unit"],

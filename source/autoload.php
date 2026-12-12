@@ -331,6 +331,8 @@ spl_autoload_register(
                 'bloodswordyacht' => '/server/model/ships/EscalationBloodSword/BloodSwordYacht.php',
                 'blueprintcache' => '/server/lib/BlueprintCache.php',
                 'bmissilerack' => '/server/model/weapons/missile.php',
+                'boardingdecider' => '/server/ai/deciders/BoardingDecider.php',
+                'boardingrules' => '/server/ai/BoardingRules.php',
                 'bochi' => '/server/model/ships/abbai_old/bochi.php',
                 'bochi1825' => '/server/model/ships/abbai_old/bochi1825.php',
                 'bochi1865' => '/server/model/ships/abbai_old/bochi1865.php',

@@ -110,7 +110,8 @@ class MoveDecider
         if ($flights > 0) {
             $f = FlightDecider::$last;
             $parts[] = $flights . ' flights: ' . $f['strike'] . ' striking, ' . $f['intercept'] . ' intercepting, ' . $f['escort'] . ' escorting'
-                . ($f['hunt'] > 0 ? ', ' . $f['hunt'] . ' hunting to ram (' . $f['ramming'] . ' into a quarry\'s hex)' : '') . '; ' . $f['jinking'] . ' jinking'
+                . ($f['hunt'] > 0 ? ', ' . $f['hunt'] . ' hunting to ram (' . $f['ramming'] . ' into a quarry\'s hex)' : '')
+                . ($f['board'] > 0 ? ', ' . $f['board'] . ' boarding (' . $f['boardIn'] . ' into a quarry\'s hex)' : '') . '; ' . $f['jinking'] . ' jinking' //M1/M14
                 . ($f['searched'] > 0 ? '; ' . $f['found'] . ' of ' . $f['searched'] . ' less covered places reached' : '')
                 . ($f['jumpAsked'] > 0 || $f['jumping'] > 0 ? '; ' . $f['jumping'] . ' jumping an enemy flight from astern (' . $f['jumpFound'] . ' of ' . $f['jumpAsked'] . ' approaches reached)' : '')
                 . ($f['threatened'] > 0 ? '; ' . $f['reserving'] . ' of ' . $f['threatened'] . ' flights that enemy flights yet to move could jump kept thrust for ' . $f['kept'] . ' combat pivots' : '')

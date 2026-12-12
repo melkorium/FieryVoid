@@ -155,6 +155,12 @@ class ShipDecider
         $context = self::context($view, $ship, $mover);
         $start = $ship->getHexPos();
 
+        //M1/M14: a claw ship also asks for plans into a quarry's hex with the quarry on a claw's arc and a section free (grappleSearch)
+        if ($context['grapple'] !== null && self::$planFilter === null && ($clock === null || AIConfig::cpuSeconds() <= $clock[0])) {
+            foreach (self::grappleSearch($view, $mover, $ship, $context, $plans, $start, ($clock === null) ? null : $clock[0]) as $plan) $plans[] = $plan;
+            $timing['plans'] = count($plans);
+        }
+
         //The fire terms depend only on where the ship ends, which way it points, and whether it pivots or rolls on the way.
         $fire = array();
         $judged = self::judgeAll($view, $ship, $plans, $context, $fire, $hazards, $start, $clock, $timing);
@@ -209,6 +215,16 @@ class ShipDecider
         $j = $judged[$best];
         $rows = $plan['rows'];
         $timing['choice'] = self::endKey($plan);
+        //M1/M14: going in to grapple - the claim on the quarry's section, for the units decided after it (BoardingDecider's ledger)
+        $grappled = null;
+        if (!empty($j['grapple']) && $j['grapple'] > 0 && $j['grappleTarget'] !== null) {
+            $grappled = $view->gamedata->getShipById($j['grappleTarget']);
+            if ($grappled) {
+                $contingents = 0;
+                foreach ($context['grapple']['boarders'] as $mount) $contingents += (int)$mount['weapon']->ammunition;
+                BoardingDecider::note($view, $ship, $grappled, $j['grappleSection'], $contingents, count($context['grapple']['boarders']));
+            }
+        }
 
         //Thrust left over shortens the last turn's delay (turn shortening): next turn starts free to turn. Not on Easy.
         $shortened = (empty($plan['overthrust']) && $view->skill('shortening')) ? $mover->shortened($plan) : null;
@@ -225,6 +241,7 @@ class ShipDecider
             ($hz['drift'] + $hz['meteors'] + $hz['mines'] > 0) ? sprintf('; hazards: drift %.0f, meteors %.0f, mines %.0f', $hz['drift'], $hz['meteors'], $hz['mines']) : '',
             $timing['cut'] ? sprintf('; OUT OF TIME (%.1f s): %d end states found, %d judged this turn, %d whole', $timing['seconds'], $timing['plans'], $timing['judgedNow'], $timing['judgedNext']) : '')
             . (!empty($j['ram']) && $j['ram'] > 0 ? sprintf('; RAMMING (%s): worth %.0f', ($context['ram'] !== null && $context['ram']->designedToRam) ? 'designed to ram' : 'last resort, Desperate rule', $j['ram']) : '')
+            . ($grappled ? sprintf('; GRAPPLING %s (section %s): worth %.0f', $grappled->name, var_export($j['grappleSection'], true), $j['grapple']) : '') //M1/M14
             //plan 10.16: what the ship was closing to - its fighting range, the distance it was pulled to, the fleet's line
             . ($context['approach'] !== null ? sprintf('; range %d%s, pull to %d (%s)', $context['approach']['range'],
                 ($context['approach']['lock'] <= 0) ? ' (no lock)' : (($context['approach']['lock'] > $context['approach']['held']) ? sprintf(' (lock %d assumed)', $context['approach']['lock']) : ''), $context['approach']['target'],
@@ -249,6 +266,8 @@ class ShipDecider
        plans, terms and all - and fills $traceJudged with every plan it judged. Null (the default) in a game. */
     public static $trace = null;
     public static $traceJudged = array();
+    //M1/M14 - harness only: overrides AIConfig::GRAPPLE_COMMIT_SHARE (null - the constant) - boardingHarness C4
+    public static $grappleCommit = null;
 
     /* One plan's worth. Fire both ways now and a turn on, next turn's launches; then the shaping
        terms, in hexes of the ship's own value: closing on the nearest enemy (always - enough to bring
@@ -262,7 +281,8 @@ class ShipDecider
             - $hexValue * (AIConfig::MOVE_CLOSING_PER_HEX * $closingWeight * $j['closing'] + $j['shaping'])
             - $j['hazard']
             - (isset($j['approach']) ? $j['approach'] : 0) //plan 10.16: the pull to the fighting range
-            + (isset($j['ram']) ? $j['ram'] : 0); //stage T6d: a last-resort ram (0 for every ship that does not ram)
+            + (isset($j['ram']) ? $j['ram'] : 0) //stage T6d: a last-resort ram (0 for every ship that does not ram)
+            + (isset($j['grapple']) ? max(0, $j['grapple']) : 0); //M1/M14: a grapple worth its commitment - competing with the ordinary plans
     }
 
     /* Every end state the ship can reach this turn: first within its thrusters' ratings, then - with up
@@ -340,6 +360,76 @@ class ShipDecider
     {
         return $plan['position']->q . ',' . $plan['position']->r . ',' . $plan['heading'] . ',' . $plan['facing'] . ',' . $plan['speed']
             . ',' . $plan['pivoting'] . ',' . (int)$plan['rolling'] . ',' . (isset($plan['extending']) ? $plan['extending'] : 'no');
+    }
+
+    /* M1/M14 (plans/M1_M14_BOARDING_IMPL.md Task 6): the plans the plainest-first search does not offer a claw ship - into a quarry's hex
+       by an edge that gives a free section, ending with a claw on arc to it. For each of its nearest quarries (BOARD_AIMED_QUARRY) within
+       its reach this turn (PowerDecider::maxMove - a quarry has moved this turn: it stands where the Fire phase finds it), its hex ENTERED
+       from each neighbour whose way in gives a section the server would let it grapple (BoardingRules::attachSection with the ship standing
+       there, in from that neighbour - the ship moves after the quarry, so its way in sets the bearing; BoardingDecider::blocked - this turn's
+       claims standing), at the facing nearest its heading in that puts a claw on arc to the quarry (AIView::onArc). ShipMover::
+       enumerateToward, BOARD_AIMED_PLANS a goal; a goal the search already reached (the hex, the way in and the facing) is not asked again.
+       $until (CPU seconds, null = no budget): nothing more is asked once this turn's judging time is spent. */
+    private static function grappleSearch(AIView $view, ShipMover $mover, $ship, array $context, array $plans, OffsetCoordinate $start, $until = null)
+    {
+        $reached = array(); //"q,r<q,r|facing": each plan's end, the hex it came in from and its facing
+        foreach ($plans as $plan) {
+            $path = isset($plan['path']) ? $plan['path'] : array();
+            if (count($path) == 0) continue;
+            $from = (count($path) >= 2) ? $path[count($path) - 2] : $start;
+            $reached[$plan['position']->q . ',' . $plan['position']->r . '<' . $from->q . ',' . $from->r . '|' . (int)$plan['facing']] = true;
+        }
+        $reach = PowerDecider::maxMove($ship);
+        $turn = $view->turn;
+        $speed = max(1, (int)$ship->getSpeed()); //(a unit at speed 0 in the hex loses the bearing to the other's way in - never asked so)
+        $near = array();
+        foreach ($context['grapple']['quarry'] as $quarry) {
+            $distance = $start->distanceTo($quarry->getHexPos());
+            if ($distance <= $reach) $near[] = array($distance, $quarry);
+        }
+        usort($near, function ($a, $b) { return $a[0] - $b[0]; });
+
+        $goals = array();
+        foreach (array_slice($near, 0, AIConfig::BOARD_AIMED_QUARRY) as $one) {
+            $quarry = $one[1];
+            $at = $quarry->getHexPos();
+            $hex = $at->q . ',' . $at->r;
+            for ($direction = 0; $direction < 6; $direction++) {
+                $from = $at->moveToDirection($direction);
+                $heading = ($direction + 3) % 6; //from that neighbour into the hex
+                foreach (array(0, 1, 5, 2, 4, 3) as $by) { //the facing nearest the heading in first
+                    $facing = ($heading + $by) % 6;
+                    $ship->movement[] = new MovementOrder(-1, 'move', $from, 0, 0, $speed, $heading, $heading, false, $turn, 0, 0);
+                    $ship->movement[] = new MovementOrder(-1, 'move', $at, 0, 0, $speed, $facing, $facing, false, $turn, 0, 0);
+                    try {
+                        $arc = false;
+                        foreach ($context['grapple']['boarders'] as $mount) {
+                            if ($view->onArc($ship, $mount['weapon'], $quarry)) {
+                                $arc = true;
+                                break;
+                            }
+                        }
+                        $free = $arc && BoardingDecider::blocked($view, $ship, $quarry, BoardingRules::attachSection($quarry, $ship, $turn)) === null;
+                    } finally {
+                        array_pop($ship->movement);
+                        array_pop($ship->movement);
+                    }
+                    if (!$arc) continue;
+                    if ($free && !isset($reached[$hex . '<' . $from->q . ',' . $from->r . '|' . $facing])) $goals[] = array($hex, array('facing' => $facing, 'from' => $from));
+                    break; //the way in decides the section: one facing a way in
+                }
+            }
+        }
+
+        $found = array();
+        foreach ($goals as $one) {
+            if ($until !== null && AIConfig::cpuSeconds() > $until) break;
+            list($key, $goal) = $one;
+            $plans = $mover->enumerateToward(array($key => $goal), AIConfig::BOARD_AIMED_PLANS);
+            foreach ($plans as $plan) $found[] = $plan;
+            if (is_array(self::$trace)) self::$trace[] = sprintf('  grapple goal %-8s in from %d,%d facing %d: %d plans', $key, $goal['from']->q, $goal['from']->r, $goal['facing'], count($plans));
+        }
+        return $found;
     }
 
     /* Judge the plans, with everybody else where the Fire phase should find them, and score them - in TWO PASSES since stage T5f-8
@@ -684,9 +774,26 @@ class ShipDecider
             }
         }
 
+        /* M1/M14 (plans/M1_M14_BOARDING_IMPL.md Task 6): a ship with Grappling Claws and marines in them (BoardingDecider::boarders), not
+           riding a host already, and the ships it may grapple this turn (BoardingDecider::quarries: moved this turn, initiative below its
+           own) - enemy index => unit. The ledger and the quarries' fire are primed here, where the units stand (BoardingDecider::prime). */
+        $grapple = null;
+        if (empty($ship->attached)) {
+            $claws = BoardingDecider::boarders($view, $ship);
+            $targets = (count($claws) > 0) ? BoardingDecider::quarries($view, $ship) : array();
+            if (count($targets) > 0) {
+                $grapple = array('boarders' => $claws, 'quarry' => array());
+                foreach ($enemies as $e => $enemy) {
+                    if (in_array($enemy['unit'], $targets, true)) $grapple['quarry'][$e] = $enemy['unit'];
+                }
+                BoardingDecider::prime($view, $targets);
+            }
+        }
+
         $now = $mover->state(); //before any order: a pivot or roll carried over from last turn (stage T5e)
         return array('guns' => array_values($guns), 'launchers' => array_values($launchers), 'enemies' => $enemies, 'friends' => $friends, 'quarry' => $quarry,
             'ram' => $ram, 'ramTargets' => $ramTargets, 'pulsars' => $pulsars,
+            'grapple' => $grapple, //M1/M14: array('boarders' => its claws' mounts, 'quarry' => enemy index => unit) or null
             'health' => $view->healthLeft($ship), 'worth' => $view->value($ship) / $view->healthLeft($ship), 'comfort' => $comfort,
             //the level's skills (stage T5f, AIConfig::SKILLS) - and Hard's focus target for the fleet's heavy guns (MoveDecider)
             'manoeuvres' => $view->skill('manoeuvres'), 'unmovedDanger' => (float)$view->skill('unmovedDanger'),
@@ -800,6 +907,42 @@ class ShipDecider
                         array($enemy['health'], $enemy['worth'], $context['health'], $context['worth'], $context['dangerWeight'])));
                 }
             }
+
+            /* M1/M14 (Task 6): the GRAPPLE from here - a quarry (BoardingDecider::quarries: moved this turn, initiative below the ship's, so
+               the ship moves later and ITS way in sets both bearings - the rows above, enteredFrom's included) standing in this hex, a claw
+               on arc to it (AIView::onArc), its section free with this turn's claims standing (BoardingDecider::blocked - a tie the server
+               rolls: refused if any section is), the page's chance (BoardingRules::chance) - a sure one at an Enormous quarry (a failed
+               attach rams it): chance x what the mission there is worth (BoardingDecider::mission, every claw's marines - as FireDecider's
+               rows value it), less the manoeuvre the ship gives up attached: GRAPPLE_COMMIT_SHARE of its own value (the user's ruling of
+               2026-12-11 - only when boarding is worth more than its guns, the lost manoeuvre priced in). score() counts it only above 0. */
+            $grapple = 0.0;
+            $grappleTarget = null;
+            $grappleSection = null;
+            if ($context['grapple'] !== null) {
+                $commit = (self::$grappleCommit !== null) ? (float)self::$grappleCommit : AIConfig::GRAPPLE_COMMIT_SHARE;
+                foreach ($context['grapple']['quarry'] as $unit) {
+                    if ($unit->getHexPos()->distanceTo($plan['position']) != 0) continue;
+                    $claw = null;
+                    foreach ($context['grapple']['boarders'] as $mount) {
+                        if ($view->onArc($ship, $mount['weapon'], $unit)) {
+                            $claw = $mount['weapon'];
+                            break;
+                        }
+                    }
+                    if ($claw === null) continue;
+                    $section = BoardingRules::attachSection($unit, $ship, $view->turn);
+                    if (BoardingDecider::blocked($view, $ship, $unit, $section) !== null) continue;
+                    $chance = BoardingRules::chance($ship, $unit, $claw, $view->gamedata);
+                    if ($chance <= 0 || (!empty($unit->Enormous) && $chance < 100)) continue;
+                    $mission = BoardingDecider::mission($view, $ship, $unit, $section, $context['grapple']['boarders']);
+                    $value = $chance / 100 * $mission['value'] - $commit * $context['value'];
+                    if ($grappleTarget === null || $value > $grapple) {
+                        $grapple = $value;
+                        $grappleTarget = (int)$unit->id;
+                        $grappleSection = $section;
+                    }
+                }
+            }
         } finally {
             for (; $markers > 0; $markers--) array_pop($ship->movement);
             array_pop($ship->movement);
@@ -865,6 +1008,7 @@ class ShipDecider
         if (!empty($plan['freed'])) $shaping -= $plan['freed'];
 
         return array('offence' => $terms['offence'], 'launch' => $terms['launch'], 'danger' => $terms['danger'], 'ram' => $ram, 'committed' => $terms['committed'],
+            'grapple' => $grapple, 'grappleTarget' => $grappleTarget, 'grappleSection' => $grappleSection, //M1/M14
             'nextOffence' => 0, 'nextDanger' => 0, 'shaping' => $shaping, 'approach' => $approach, 'leash' => $leashOver, 'nearestShip' => $terms['nearestShip'],
             'nearest' => $terms['nearest'], 'closing' => $terms['nearest'], 'ceiling' => $ceiling,
             'hazard' => $board['total'], 'board' => $board,
@@ -1378,8 +1522,9 @@ class ShipDecider
             /* a kind of unit ShipMover plots - never ShipMover::forShip, which refuses a ship that already has its orders this turn: every
                fleet ship that moved before this one (or was decided earlier in this activation) would drop out of the line, the last to
                move seeing none (self-play 6687) */
-            if (ShipMover::unsupportedHullReason($unit) !== null || !empty($unit->attached) || !empty($unit->hasAttached) || !$unit->getLastMovement()) continue;
-            $mover = new ShipMover($unit, $view->gamedata->turn);
+            //(a HOST stays in the line since M1/M14 Task 7 - it moves, its riders' turn rates on it: ShipMover::riders)
+            if (ShipMover::unsupportedHullReason($unit) !== null || !empty($unit->attached) || !$unit->getLastMovement()) continue;
+            $mover = new ShipMover($unit, $view->gamedata->turn, 0, ShipMover::riders($unit, $view->gamedata));
             if ($mover->isFlight()) continue;
             if (JumpDecider::pending($view, $unit) !== null || Posture::rammer($view, $unit) !== null) continue;
             if (self::crippled($unit, $mover)) continue;

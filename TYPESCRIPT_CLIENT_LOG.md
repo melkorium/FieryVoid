@@ -1389,6 +1389,11 @@ reaches it accepts exactly that difference, named in a header comment, and still
   now carry `osat` on even ids, as a real Mine class does (Mine extends OSAT) - by id parity, so the seeded stream is unchanged.
   Checked: 3 deliberate breaks of the new lines (drop `!ship.flight`, drop `!ship.mine`, drop `smallBase`) each fail the test
   (7 / 14 / 4 failures); the `!ship.mine` break survived until the mine blueprints carried `osat`. No browser run.
+- **2026-12-11, `gamelobby.ts` `CPU_MISSING_SYSTEMS` (Tactical AI M1/M14, boarding):** the AI boards, so `Marines` is taken
+  off the list and every faction's breaching pods / assault shuttles may join a CPU fleet (mirrors `AIConfig::CPU_MISSING_SYSTEMS`;
+  a TS-v-PHP parity run over 2,737 classes agreed). Legacy still lists it. `gamelobby.fleet`, `.checks` and `.rest` compare tests
+  delete `Marines` from the legacy reference's list after load. No mutation or browser run (user, 2026-12-12: the JS client
+  is going soon, so compare-test parity is low priority).
 
 ## From the retired plan (2026-12-03)
 

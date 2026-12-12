@@ -10190,6 +10190,19 @@ class GrapplingClaw extends Weapon implements SpecialAbility{
 			return;
 		}
 
+		//An attached claw keeps the section it already holds and stays attached automatically,
+		//exactly as Marines does. Without this it re-rolled its attach chance every turn and
+		//could "miss" while still being attached, and the section was re-rolled with it.
+		//Guarded BEFORE the limit check so a claw is never blocked by its own occupancy, and
+		//BEFORE the initiative check (2026-12-12): initiative only gates ATTACHING - the page
+		//shows an attached claw's automatic hit whatever the initiative, and so does the server now.
+        if (isset($target->hasAttached[$shooter->id])) {
+			$fireOrder->chosenLocation = $target->hasAttached[$shooter->id];
+			$fireOrder->needed = 100;
+			$fireOrder->updated = true;
+			return;
+		}
+
         if($target->iniative > $shooter->iniative){//Should not happen, Front End will prevent.  But just in case.
 			$fireOrder->pubnotes .= "<br> Grappling Claws cannot attach when you have lower Initiative than target.";
 			$fireOrder->needed = 0;
@@ -10206,17 +10219,6 @@ class GrapplingClaw extends Weapon implements SpecialAbility{
 		$speedDifference = abs($targetSpeed - $shooterSpeed);//Calculate absolute difference in speed.
 			
 		$finalSpeedDifference = max(0, $speedDifference);
-
-		//An attached claw keeps the section it already holds and stays attached automatically,
-		//exactly as Marines does. Without this it re-rolled its attach chance every turn and
-		//could "miss" while still being attached, and the section was re-rolled with it.
-		//Guarded BEFORE the limit check so a claw is never blocked by its own occupancy.
-        if (isset($target->hasAttached[$shooter->id])) {
-			$fireOrder->chosenLocation = $target->hasAttached[$shooter->id];
-			$fireOrder->needed = 100;
-			$fireOrder->updated = true;
-			return;
-		}
 
 		//getAttachSection, not getHitSection - see BaseShip::getAttachSection.
         $fireOrder->chosenLocation = $target->getAttachSection($shooter, $fireOrder->turn);

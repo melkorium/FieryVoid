@@ -98,6 +98,9 @@ class PowerDecider
                         self::$shed[(int)$ship->id][] = $system;
                     }
                     if ($balance < 0) self::$last['short']++; //nothing left to switch off: the page lets that through too
+                    /* (2026-12-12, the user's game 7035) what the last system switched off overpays goes back on: a Claweagle 3 short
+                       switched its two Particle Beams off (1 each), then its Scanner (3) - the beams off for nothing */
+                    else self::giveBack($ship, $turn, $rows);
                 }
             }
 
@@ -155,6 +158,7 @@ class PowerDecider
             }
             self::$last['off'] += count($shed);
             self::$shed[$id] = $shed;
+            if ($balance >= 0) self::giveBack($ship, $turn, $kept); //(2026-12-12, game 7035 - as plan(): what the last one overpays goes back on)
             if (count($kept) > 0) $plan[$id] = $kept;
             else unset($plan[$id]);
         }
