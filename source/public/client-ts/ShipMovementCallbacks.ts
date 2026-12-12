@@ -94,8 +94,8 @@ export function createShipMovementCallbacks(): ShipMovementCallbacksConstructor 
         ShipMovementCallbacks.minesweepAsking = true;
         const self = this;
         const name = window.mineSweep.escape(this.ship.name || '');
-        window.confirm.confirm('Start Minesweeping' + (name ? ' with ' + name : '') + '?<br>Each move into a hex is swept for mines as you plot it, and a mine found stops the move there.'
-            + '<br><span class="commit-confirm-q">Once it moves, those moves cannot be cancelled.</span>', function () {
+        window.confirm.confirm('<span class="confirm-lead">Start Minesweeping' + (name ? ' with ' + name : '') 
+            + '?</span><br>Each move actively checks for mines in range, however moves cannot then be cancelled.', function () {
             ShipMovementCallbacks.minesweepAsking = false;
             window.mineSweep.markModeWarned();
             if (window.mineSweep.getModeState(self.ship) === 'off') window.mineSweep.toggleMode(self.ship);
